@@ -52,6 +52,115 @@ Describe 'Get-RegistryPropertyValue' -Tag 'GetRegistryPropertyValue' {
         $mockPropertyValue = 'AnyValue'
     }
 
+    It 'Should have the expected parameters' {
+        $parameterSets = (Get-Command -Name Get-RegistryPropertyValue).ParameterSets
+
+        $parameterSets.Count | Should -Be 1
+        $parameterSets[0].ToString() | Should -Be '[-Path] <string> [-Name] <string> [-AllowMissing] [<CommonParameters>]'
+    }
+
+    Context 'When AllowMissing is specified' {
+        BeforeAll {
+            $mockParameters = @{
+                Path         = $mockWrongRegistryPath
+                Name         = $mockPropertyName
+                AllowMissing = $true
+                ErrorAction  = 'Stop'
+            }
+        }
+
+        Context 'When the key is missing' {
+            BeforeAll {
+                Mock -CommandName Get-Item -MockWith {
+                    throw [System.Management.Automation.ItemNotFoundException]::new('Sökvägen finns inte')
+                }
+            }
+
+            It 'Should return no value regardless of the message language' {
+                $result = @(Get-RegistryPropertyValue @mockParameters)
+
+                $result.Count | Should -Be 0
+            }
+        }
+
+        Context 'When access to the key fails' {
+            BeforeAll {
+                Mock -CommandName Get-Item -MockWith {
+                    throw [System.UnauthorizedAccessException]::new('Access denied')
+                }
+            }
+
+            It 'Should propagate the error with ErrorAction Stop' {
+                { Get-RegistryPropertyValue @mockParameters } | Should -Throw -ExpectedMessage 'Access denied'
+            }
+
+            It 'Should honor an explicit SilentlyContinue and record the error' {
+                $parameters = $mockParameters.Clone()
+                $parameters.ErrorAction = 'SilentlyContinue'
+                $result = Get-RegistryPropertyValue @parameters -ErrorVariable readErrors
+
+                $result | Should -BeNullOrEmpty
+                $readErrors[-1].Exception.Message | Should -Be 'Access denied'
+            }
+        }
+
+        Context 'When the key exists' {
+            BeforeAll {
+                Mock -CommandName Get-Item -MockWith {
+                    return $mockKey
+                }
+            }
+
+            BeforeEach {
+                $mockKey = [PSCustomObject] @{
+                    Disposed = $false
+                }
+
+                $mockKey | Add-Member -MemberType ScriptMethod -Name Dispose -Value {
+                    $this.Disposed = $true
+                }
+            }
+
+            It 'Should return no output for a missing name and close the key' {
+                $mockKey | Add-Member -MemberType ScriptMethod -Name GetValue -Value {
+                    return $null
+                }
+
+                $result = @(Get-RegistryPropertyValue @mockParameters)
+
+                $result.Count | Should -Be 0
+                $mockKey.Disposed | Should -BeTrue
+            }
+
+            It 'Should preserve a DWORD value of zero and close the key' {
+                $mockKey | Add-Member -MemberType ScriptMethod -Name GetValue -Value {
+                    if ($args[0] -eq 'InstanceName')
+                    {
+                        return 0
+                    }
+                }
+
+                $result = Get-RegistryPropertyValue @mockParameters
+
+                $result | Should -BeOfType ([System.Int32])
+                $result | Should -Be 0
+                $mockKey.Disposed | Should -BeTrue
+                Should -Invoke -CommandName Get-Item -Exactly -Times 1 -Scope It -ParameterFilter {
+                    $LiteralPath -eq $mockWrongRegistryPath
+                }
+            }
+
+            It 'Should report a read failure and close the key' {
+                $mockKey | Add-Member -MemberType ScriptMethod -Name GetValue -Value {
+                    throw [System.IO.IOException]::new('Read failed')
+                }
+
+                { Get-RegistryPropertyValue @mockParameters } | Should -Throw -ExpectedMessage '*Read failed*'
+                $mockKey.Disposed | Should -BeTrue
+            }
+        }
+    }
+
     Context 'When there are no property in the registry' {
         BeforeAll {
             Mock -CommandName Get-ItemProperty -MockWith {
