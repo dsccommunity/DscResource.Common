@@ -95,7 +95,8 @@ function Get-RegistryPropertyValue
 
             if ($null -ne $value)
             {
-                return $value
+                # Keep binary and multi-string values as a single registry value.
+                $PSCmdlet.WriteObject($value, $false)
             }
         }
         catch

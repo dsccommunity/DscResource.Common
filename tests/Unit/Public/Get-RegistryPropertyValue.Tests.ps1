@@ -150,6 +150,36 @@ Describe 'Get-RegistryPropertyValue' -Tag 'GetRegistryPropertyValue' {
                 }
             }
 
+            BeforeDiscovery {
+                $arrayValues = @(
+                    @{ Value = [System.Byte[]] @() }
+                    @{ Value = [System.Byte[]] @(0) }
+                    @{ Value = [System.Byte[]] @(0, 255) }
+                    @{ Value = [System.String[]] @() }
+                    @{ Value = [System.String[]] @('First') }
+                    @{ Value = [System.String[]] @('First', 'Second') }
+                )
+            }
+
+            It 'Should return one <Value.GetType().Name> with <Value.Length> elements' -ForEach $arrayValues {
+                $mockKey | Add-Member -NotePropertyName Value -NotePropertyValue $Value
+                $mockKey | Add-Member -MemberType ScriptMethod -Name GetValue -Value {
+                    # Return the array as a single value, as RegistryKey.GetValue does.
+                    Write-Output -InputObject $this.Value -NoEnumerate
+                }
+
+                $result = @(Get-RegistryPropertyValue @mockParameters)
+
+                $result.Count | Should -Be 1
+                $result[0].GetType() | Should -Be $Value.GetType()
+                $result[0].Length | Should -Be $Value.Length
+
+                for ($index = 0; $index -lt $Value.Length; $index++)
+                {
+                    $result[0][$index] | Should -Be $Value[$index]
+                }
+            }
+
             It 'Should report a read failure and close the key' {
                 $mockKey | Add-Member -MemberType ScriptMethod -Name GetValue -Value {
                     throw [System.IO.IOException]::new('Read failed')
