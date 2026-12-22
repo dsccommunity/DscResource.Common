@@ -63,7 +63,7 @@ Describe 'Set-PSModulePath' {
             It 'Should not throw an error and have set the correct value' {
                 { Set-PSModulePath -FromTarget 'User' -ToTarget 'Session' } | Should -Not -Throw
 
-                Assert-MockCalled -CommandName Get-EnvironmentVariable -Exactly -Times 1 -Scope It
+                Should -Invoke -CommandName Get-EnvironmentVariable -Exactly -Times 1 -Scope It
 
                 [Environment]::GetEnvironmentVariable('PSModulePath') | Should -Be '/tmp/path'
             }

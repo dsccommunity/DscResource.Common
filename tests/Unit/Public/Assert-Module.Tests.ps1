@@ -111,7 +111,7 @@ Describe 'Assert-Module' {
                 Mock -CommandName Get-Module -MockWith {
                     return $null
                 } -ParameterFilter {
-                    $ListAvailable -eq $false
+                    -not $ListAvailable
                 }
 
                 Mock -CommandName Get-Module -MockWith {
@@ -140,7 +140,7 @@ Describe 'Assert-Module' {
                 Mock -CommandName Get-Module -MockWith {
                     return $null
                 } -ParameterFilter {
-                    $ListAvailable -eq $false
+                    -not $ListAvailable
                 }
 
                 Mock -CommandName Get-Module -MockWith {

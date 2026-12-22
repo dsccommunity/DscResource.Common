@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `Get-RegistryPropertyValue`
+  - Use **AllowMissing** with **ErrorAction** `Stop` to allow a missing registry
+    key or named value and still stop on read errors. With **AllowMissing**,
+    binary and multi-string values keep their array types.
+
+### Fixed
+
+- Restore build dependencies from the configured repository when using PSResourceGet.
+
 ## [0.24.5] - 2025-12-19
 
 ### Added
