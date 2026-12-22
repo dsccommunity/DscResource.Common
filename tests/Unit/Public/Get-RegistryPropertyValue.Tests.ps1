@@ -106,6 +106,20 @@ Describe 'Get-RegistryPropertyValue' -Tag 'GetRegistryPropertyValue' {
 
         Context 'When the key exists' {
             BeforeAll {
+                if (-not ('RegistryValueTestKey' -as [type]))
+                {
+                    Add-Type -TypeDefinition @'
+public class RegistryValueTestKey
+{
+    public object Value { get; set; }
+    public bool Disposed { get; private set; }
+
+    public object GetValue(string name) { return Value; }
+    public void Dispose() { Disposed = true; }
+}
+'@
+                }
+
                 Mock -CommandName Get-Item -MockWith {
                     return $mockKey
                 }
@@ -162,11 +176,8 @@ Describe 'Get-RegistryPropertyValue' -Tag 'GetRegistryPropertyValue' {
             }
 
             It 'Should return one <Value.GetType().Name> with <Value.Length> elements' -ForEach $arrayValues {
-                $mockKey | Add-Member -NotePropertyName Value -NotePropertyValue $Value
-                $mockKey | Add-Member -MemberType ScriptMethod -Name GetValue -Value {
-                    # Return the array as a single value, as RegistryKey.GetValue does.
-                    Write-Output -InputObject $this.Value -NoEnumerate
-                }
+                $mockKey = [RegistryValueTestKey]::new()
+                $mockKey.Value = $Value
 
                 $result = @(Get-RegistryPropertyValue @mockParameters)
 
@@ -178,6 +189,8 @@ Describe 'Get-RegistryPropertyValue' -Tag 'GetRegistryPropertyValue' {
                 {
                     $result[0][$index] | Should -Be $Value[$index]
                 }
+
+                $mockKey.Disposed | Should -BeTrue
             }
 
             It 'Should report a read failure and close the key' {
