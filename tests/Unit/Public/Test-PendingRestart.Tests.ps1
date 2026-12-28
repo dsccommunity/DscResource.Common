@@ -30,16 +30,14 @@ BeforeAll {
     Get-Module -Name $script:moduleName -All | Remove-Module -Force
 
     # Re-import the module using force to get any code changes between runs.
-    Import-Module -Name $script:moduleName -Force -ErrorAction 'Stop'
+    $script:mockModule = Import-Module -Name $script:moduleName -Force -PassThru -ErrorAction 'Stop'
 
-    $PSDefaultParameterValues['InModuleScope:ModuleName'] = $script:moduleName
     $PSDefaultParameterValues['Mock:ModuleName'] = $script:moduleName
     $PSDefaultParameterValues['Should:ModuleName'] = $script:moduleName
 }
 
 AfterAll {
     $PSDefaultParameterValues.Remove('Mock:ModuleName')
-    $PSDefaultParameterValues.Remove('InModuleScope:ModuleName')
     $PSDefaultParameterValues.Remove('Should:ModuleName')
 
     Remove-Module -Name $script:moduleName
@@ -69,10 +67,10 @@ Describe 'Test-PendingRestart' {
 
     Context 'When running on Windows' {
         BeforeAll {
-            # Shadow the platform flag only in the module under test.
-            InModuleScope -ScriptBlock {
-                if ($IsLinux -or $IsMacOS)
-                {
+            if ($IsLinux -or $IsMacOS)
+            {
+                # Keep the platform flag and CIM stubs local to this test's module instance.
+                & $script:mockModule {
                     New-Variable -Name IsWindows -Scope Script -Value $true -Force
 
                     # Supply the Windows cmdlet signatures for Pester on other platforms.
@@ -167,37 +165,41 @@ Describe 'Test-PendingRestart' {
         }
 
         Context 'When checking <MockCheck>' -ForEach $mockMarkers {
-            It 'Should detect an empty key' {
-                $mockRegistry[$mockPath] = @{}
+            Context 'When the marker key is empty' {
+                BeforeEach {
+                    $mockRegistry[$mockPath] = @{}
+                }
 
-                Test-PendingRestart -Check $mockCheck -ErrorAction 'Stop' | Should -BeTrue
+                It 'Should detect an empty key' {
+                    Test-PendingRestart -Check $mockCheck -ErrorAction 'Stop' | Should -BeTrue
+                }
+
+                It 'Should detect the marker by default and with All' {
+                    Test-PendingRestart -ErrorAction 'Stop' | Should -BeTrue
+                    Test-PendingRestart -Check All -ErrorAction 'Stop' | Should -BeTrue
+                }
+
+                It 'Should detect the marker in a combination' {
+                    Test-PendingRestart -Check WindowsUpdate, ComponentBasedServicing -ErrorAction 'Stop' | Should -BeTrue
+                    Should -Invoke -CommandName Get-CimInstance -Times 0 -Exactly -Scope It
+                }
             }
 
-            It 'Should detect a key with a named value' {
-                $mockRegistry[$mockPath] = @{ Marker = 1 }
+            Context 'When the marker key has a named value' {
+                It 'Should detect a key with a named value' {
+                    $mockRegistry[$mockPath] = @{ Marker = 1 }
 
-                Test-PendingRestart -Check $mockCheck -ErrorAction 'Stop' | Should -BeTrue
+                    Test-PendingRestart -Check $mockCheck -ErrorAction 'Stop' | Should -BeTrue
+                }
             }
 
-            It 'Should detect the marker by default and with All' {
-                $mockRegistry[$mockPath] = @{}
+            Context 'When the marker key is missing' {
+                It 'Should return false for a missing key' {
+                    $mockResult = Test-PendingRestart -Check $mockCheck -ErrorAction 'Stop'
 
-                Test-PendingRestart -ErrorAction 'Stop' | Should -BeTrue
-                Test-PendingRestart -Check All -ErrorAction 'Stop' | Should -BeTrue
-            }
-
-            It 'Should detect the marker in a combination' {
-                $mockRegistry[$mockPath] = @{}
-
-                Test-PendingRestart -Check WindowsUpdate, ComponentBasedServicing -ErrorAction 'Stop' | Should -BeTrue
-                Should -Invoke -CommandName Get-CimInstance -Times 0 -Exactly -Scope It
-            }
-
-            It 'Should return false for a missing key' {
-                $mockResult = Test-PendingRestart -Check $mockCheck -ErrorAction 'Stop'
-
-                Should -ActualValue $mockResult -BeOfType ([System.Boolean])
-                $mockResult | Should -BeFalse
+                    Should -ActualValue $mockResult -BeOfType ([System.Boolean])
+                    $mockResult | Should -BeFalse
+                }
             }
 
             Context 'When access to the marker fails' {
@@ -415,75 +417,89 @@ Describe 'Test-PendingRestart' {
                 }
             }
 
-            It 'Should return false if neither restart flag is set' {
-                $mockStatus = [PSCustomObject] @{
-                    ReturnValue         = 0
-                    RebootPending       = $false
-                    IsHardRebootPending = $false
+            Context 'When neither restart flag is set' {
+                It 'Should return false' {
+                    $mockStatus = [PSCustomObject] @{
+                        ReturnValue         = 0
+                        RebootPending       = $false
+                        IsHardRebootPending = $false
+                    }
+
+                    $mockResult = Test-PendingRestart -Check ConfigurationManagerClient -ErrorAction 'Stop'
+
+                    Should -ActualValue $mockResult -BeOfType ([System.Boolean])
+                    $mockResult | Should -BeFalse
                 }
-
-                $mockResult = Test-PendingRestart -Check ConfigurationManagerClient -ErrorAction 'Stop'
-
-                Should -ActualValue $mockResult -BeOfType ([System.Boolean])
-                $mockResult | Should -BeFalse
             }
 
             BeforeDiscovery {
-                $mockFlags = @('RebootPending', 'IsHardRebootPending')
+                $mockFlags = @(
+                    @{ MockFlag = 'RebootPending' }
+                    @{ MockFlag = 'IsHardRebootPending' }
+                )
             }
 
-            It 'Should detect <_> on its own, by default and with All' -ForEach $mockFlags {
-                $mockFlag = $_
-                $mockStatus = [PSCustomObject] @{
-                    ReturnValue         = 0
-                    RebootPending       = $mockFlag -eq 'RebootPending'
-                    IsHardRebootPending = $mockFlag -eq 'IsHardRebootPending'
+            Context 'When <MockFlag> is set' -ForEach $mockFlags {
+                It 'Should detect the restart on its own, by default and with All' {
+                    $mockStatus = [PSCustomObject] @{
+                        ReturnValue         = 0
+                        RebootPending       = $mockFlag -eq 'RebootPending'
+                        IsHardRebootPending = $mockFlag -eq 'IsHardRebootPending'
+                    }
+
+                    Test-PendingRestart -Check ConfigurationManagerClient -ErrorAction 'Stop' | Should -BeTrue
+                    Test-PendingRestart -ErrorAction 'Stop' | Should -BeTrue
+                    Test-PendingRestart -Check All -ErrorAction 'Stop' | Should -BeTrue
                 }
-
-                Test-PendingRestart -Check ConfigurationManagerClient -ErrorAction 'Stop' | Should -BeTrue
-                Test-PendingRestart -ErrorAction 'Stop' | Should -BeTrue
-                Test-PendingRestart -Check All -ErrorAction 'Stop' | Should -BeTrue
             }
 
-            It 'Should keep a confirmed restart if the client returns an invalid status' {
-                $mockRegistry['HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending'] = @{}
-                $mockStatus = [PSCustomObject] @{ ReturnValue = 5 }
+            Context 'When a Windows marker exists and the client query returns an error code' {
+                It 'Should keep the confirmed restart and report the client error' {
+                    $mockRegistry['HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending'] = @{}
+                    $mockStatus = [PSCustomObject] @{ ReturnValue = 5 }
 
-                $mockResult = @(Test-PendingRestart -Check All -ErrorAction 'Continue' 2>&1)
+                    $mockResult = @(Test-PendingRestart -Check All -ErrorAction 'Continue' 2>&1)
 
-                $mockResult.Count | Should -Be 2
-                $mockResult[0].FullyQualifiedErrorId | Should -Be 'TPR0002,Test-PendingRestart'
-                $mockResult[1] | Should -BeTrue
-            }
-
-            It 'Should report a failed query even if a restart flag is set' {
-                $mockStatus = [PSCustomObject] @{
-                    ReturnValue         = 5
-                    RebootPending       = $true
-                    IsHardRebootPending = $false
+                    $mockResult.Count | Should -Be 2
+                    $mockResult[0].FullyQualifiedErrorId | Should -Be 'TPR0002,Test-PendingRestart'
+                    $mockResult[1] | Should -BeTrue
                 }
-
-                $null = { Test-PendingRestart -Check ConfigurationManagerClient -ErrorAction 'Stop' } |
-                    Should -Throw -ErrorId 'TPR0002,Test-PendingRestart'
             }
 
-            It 'Should report a missing response and return one Boolean false with Continue' {
-                $mockStatus = $null
+            Context 'When the client returns an error code with a restart flag' {
+                It 'Should report the failed query' {
+                    $mockStatus = [PSCustomObject] @{
+                        ReturnValue         = 5
+                        RebootPending       = $true
+                        IsHardRebootPending = $false
+                    }
 
-                $mockResult = @(Test-PendingRestart -Check ConfigurationManagerClient -ErrorAction 'Continue' 2>&1)
-
-                $mockResult.Count | Should -Be 2
-                $mockResult[0] | Should -BeOfType ([System.Management.Automation.ErrorRecord])
-                $mockResult[0].FullyQualifiedErrorId | Should -Be 'TPR0002,Test-PendingRestart'
-                $mockResult[1] | Should -BeOfType ([System.Boolean])
-                $mockResult[1] | Should -BeFalse
+                    $null = { Test-PendingRestart -Check ConfigurationManagerClient -ErrorAction 'Stop' } |
+                        Should -Throw -ErrorId 'TPR0002,Test-PendingRestart'
+                }
             }
 
-            It 'Should report an incomplete status' {
-                $mockStatus = [PSCustomObject] @{ ReturnValue = 0 }
+            Context 'When the client returns no response' {
+                It 'Should report an error and return one Boolean false with Continue' {
+                    $mockStatus = $null
 
-                $null = { Test-PendingRestart -Check ConfigurationManagerClient -ErrorAction 'Stop' } |
-                    Should -Throw -ErrorId 'TPR0002,Test-PendingRestart'
+                    $mockResult = @(Test-PendingRestart -Check ConfigurationManagerClient -ErrorAction 'Continue' 2>&1)
+
+                    $mockResult.Count | Should -Be 2
+                    $mockResult[0] | Should -BeOfType ([System.Management.Automation.ErrorRecord])
+                    $mockResult[0].FullyQualifiedErrorId | Should -Be 'TPR0002,Test-PendingRestart'
+                    $mockResult[1] | Should -BeOfType ([System.Boolean])
+                    $mockResult[1] | Should -BeFalse
+                }
+            }
+
+            Context 'When the client returns an incomplete status' {
+                It 'Should report an incomplete status' {
+                    $mockStatus = [PSCustomObject] @{ ReturnValue = 0 }
+
+                    $null = { Test-PendingRestart -Check ConfigurationManagerClient -ErrorAction 'Stop' } |
+                        Should -Throw -ErrorId 'TPR0002,Test-PendingRestart'
+                }
             }
         }
     }
