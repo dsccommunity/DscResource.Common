@@ -46,16 +46,13 @@ AfterAll {
 }
 
 Describe 'Test-PendingRestart' {
-    BeforeAll {
-        Mock -CommandName Get-RegistryPropertyValue -MockWith {
-            return $null
-        }
+    It 'Should have a single parameter set with an optional Check parameter' {
+        $mockSets = (Get-Command -Name Test-PendingRestart).ParameterSets
 
-        Mock -CommandName Get-ItemProperty -MockWith {
-            return [PSCustomObject] @{
-                ComputerName = 'TestComputer'
-            }
-        }
+        $mockSets.Count | Should -Be 1
+        $mockSets[0].Name | Should -Be '__AllParameterSets'
+        $mockSets[0].ToString() | Should -Be '[[-Check] <PendingRestartCheck>] [<CommonParameters>]'
+        $mockSets[0].Parameters.Where({ $_.ValueFromPipeline }) | Should -BeNullOrEmpty
     }
 
     Context 'When running on a non-Windows system' -Skip:($IsWindows -or $PSEdition -eq 'Desktop') {
@@ -70,236 +67,317 @@ Describe 'Test-PendingRestart' {
         }
     }
 
-    Context 'When all checks return no pending restart' -Skip:($IsLinux -or $IsMacOS) {
+    Context 'When running on Windows' {
         BeforeAll {
-            Mock -CommandName Get-RegistryPropertyValue -MockWith { return $null }
-
-            Mock -CommandName Get-ItemProperty -MockWith {
-                if ($Path -match 'ActiveComputerName$')
+            # Shadow the platform flag only in the module under test.
+            & (Get-Module -Name $script:moduleName) {
+                if ($IsLinux -or $IsMacOS)
                 {
-                    return @{
-                        ComputerName = 'COMPUTER1'
+                    New-Variable -Name IsWindows -Scope Script -Value $true -Force
+
+                    # Supply the Windows cmdlet signatures for Pester on other platforms.
+                    function script:Get-CimInstance
+                    {
+                        [CmdletBinding()]
+                        param
+                        (
+                            [System.String]
+                            $ClassName,
+
+                            [System.String]
+                            $Filter
+                        )
+                    }
+
+                    function script:Invoke-CimMethod
+                    {
+                        [CmdletBinding()]
+                        param
+                        (
+                            [System.String]
+                            $Namespace,
+
+                            [System.String]
+                            $ClassName,
+
+                            [System.String]
+                            $MethodName
+                        )
                     }
                 }
-                elseif ($Path -match 'ComputerName$')
-                {
-                    return @{
-                        ComputerName = 'COMPUTER1'
-                    }
-                }
             }
-        }
 
-        It 'Should return $false' {
-            Test-PendingRestart | Should -BeFalse
-        }
-    }
+            Mock -CommandName Get-CimInstance
+            Mock -CommandName Invoke-CimMethod
 
-    Context 'When ComponentBasedServicing check returns pending restart' -Skip:($IsLinux -or $IsMacOS) {
-        BeforeAll {
-            Mock -CommandName Get-RegistryPropertyValue -MockWith {
-                if ($Path -eq 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending')
+            Mock -CommandName Get-Item -MockWith {
+                $mockKeyPath = [System.String] $LiteralPath
+
+                if (-not $mockRegistry.ContainsKey($mockKeyPath))
                 {
-                    return @{
-                        RebootPending = 1
-                    }
+                    throw [System.Management.Automation.ItemNotFoundException]::new()
                 }
 
-                return $null
-            }
-        }
-
-        It 'Should return $true' {
-            Test-PendingRestart | Should -BeTrue
-        }
-
-        It 'Should return $true when only ComponentBasedServicing check is specified' {
-            $mockCheckValue = InModuleScope -ScriptBlock {
-                [PendingRestartCheck]::ComponentBasedServicing
-            }
-
-            Test-PendingRestart -Check $mockCheckValue | Should -BeTrue
-        }
-
-        It 'Should return $false when only WindowsUpdate check is specified' {
-            $mockCheckValue = InModuleScope -ScriptBlock {
-                [PendingRestartCheck]::WindowsUpdate
-            }
-
-            Test-PendingRestart -Check $mockCheckValue | Should -BeFalse
-        }
-    }
-
-    Context 'When WindowsUpdate check returns pending restart' -Skip:($IsLinux -or $IsMacOS) {
-        BeforeAll {
-            Mock -CommandName Get-RegistryPropertyValue -MockWith {
-                if ($Path -eq 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
-                {
-                    return @{
-                        RebootRequired = 1
-                    }
+                $mockKey = [PSCustomObject] @{
+                    Values = $mockRegistry[$mockKeyPath]
                 }
 
-                return $null
-            }
-        }
-
-        It 'Should return $true' {
-            Test-PendingRestart | Should -BeTrue
-        }
-
-        It 'Should return $false when only ComponentBasedServicing check is specified' {
-            $mockCheckValue = InModuleScope -ScriptBlock {
-                [PendingRestartCheck]::ComponentBasedServicing
-            }
-
-            Test-PendingRestart -Check $mockCheckValue | Should -BeFalse
-        }
-
-        It 'Should return $true when only WindowsUpdate check is specified' {
-            $mockCheckValue = InModuleScope -ScriptBlock {
-                [PendingRestartCheck]::WindowsUpdate
-            }
-
-            Test-PendingRestart -Check $mockCheckValue | Should -BeTrue
-        }
-    }
-
-    Context 'When PendingFileRename check returns pending restart' -Skip:($IsLinux -or $IsMacOS) {
-        BeforeAll {
-            Mock -CommandName Get-RegistryPropertyValue -MockWith {
-                if ($Path -eq 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -and $Name -eq 'PendingFileRenameOperations')
-                {
-                    return @{
-                        PendingFileRenameOperations = @('file1', 'file2')
-                    }
+                $mockKey | Add-Member -MemberType ScriptMethod -Name GetValue -Value {
+                    return $this.Values[$args[0]]
                 }
 
-                return $null
+                $mockKey | Add-Member -MemberType ScriptMethod -Name Dispose -Value {}
+
+                return $mockKey
             }
         }
 
-        It 'Should return $true' {
-            Test-PendingRestart | Should -BeTrue
+        BeforeEach {
+            $mockRegistry = @{}
         }
 
-        It 'Should return $true when only PendingFileRename check is specified' {
-            $mockCheckValue = InModuleScope -ScriptBlock {
-                [PendingRestartCheck]::PendingFileRename
-            }
-
-            Test-PendingRestart -Check $mockCheckValue | Should -BeTrue
-        }
-    }
-
-    Context 'When PendingComputerRename check returns pending restart' -Skip:($IsLinux -or $IsMacOS) {
-        BeforeAll {
-            Mock -CommandName Get-ItemProperty -MockWith {
-                if ($Path -match 'ActiveComputerName$')
-                {
-                    return @{
-                        ComputerName = 'COMPUTER1'
-                    }
+        BeforeDiscovery {
+            $mockMarkers = @(
+                @{
+                    MockCheck = 'ComponentBasedServicing'
+                    MockPath  = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending'
                 }
-                elseif ($Path -match 'ComputerName$')
-                {
-                    return @{
-                        ComputerName = 'COMPUTER2'
+                @{
+                    MockCheck = 'WindowsUpdate'
+                    MockPath  = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired'
+                }
+            )
+        }
+
+        Context 'When checking <MockCheck>' -ForEach $mockMarkers {
+            It 'Should detect an empty key' {
+                $mockRegistry[$mockPath] = @{}
+
+                Test-PendingRestart -Check $mockCheck -ErrorAction 'Stop' | Should -BeTrue
+            }
+
+            It 'Should detect a key with a named value' {
+                $mockRegistry[$mockPath] = @{ Marker = 1 }
+
+                Test-PendingRestart -Check $mockCheck -ErrorAction 'Stop' | Should -BeTrue
+            }
+
+            It 'Should detect the marker by default and with All' {
+                $mockRegistry[$mockPath] = @{}
+
+                Test-PendingRestart -ErrorAction 'Stop' | Should -BeTrue
+                Test-PendingRestart -Check All -ErrorAction 'Stop' | Should -BeTrue
+            }
+
+            It 'Should detect the marker in a combination' {
+                $mockRegistry[$mockPath] = @{}
+
+                Test-PendingRestart -Check WindowsUpdate, ComponentBasedServicing -ErrorAction 'Stop' | Should -BeTrue
+                Should -Invoke -CommandName Get-CimInstance -Times 0 -Exactly -Scope It
+            }
+
+            It 'Should return false for a missing key' {
+                Test-PendingRestart -Check $mockCheck -ErrorAction 'Stop' | Should -BeFalse
+            }
+
+            Context 'When access to the marker fails' {
+                BeforeAll {
+                    Mock -CommandName Get-Item -MockWith {
+                        throw [System.UnauthorizedAccessException]::new('Access denied')
                     }
                 }
 
-                return $null
+                It 'Should report a registry access failure' {
+                    $null = { Test-PendingRestart -Check $mockCheck -ErrorAction 'Stop' } |
+                        Should -Throw -ExpectedMessage 'Access denied'
+                }
             }
         }
 
-        It 'Should return $true' {
-            Test-PendingRestart | Should -BeTrue
+        Context 'When only an unselected check would report a restart' {
+            It 'Should read only the selected keys and return one Boolean false' {
+                $mockRegistry['HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired'] = @{}
+
+                $mockResult = Test-PendingRestart -Check ComponentBasedServicing, PendingDomainJoin -ErrorAction 'Stop'
+
+                Should -ActualValue $mockResult -BeOfType ([System.Boolean])
+                $mockResult | Should -BeFalse
+                Should -Invoke -CommandName Get-Item -Exactly -Times 2 -Scope It
+                Should -Invoke -CommandName Get-Item -Exactly -Times 0 -Scope It -ParameterFilter {
+                    $LiteralPath -like '*\RebootRequired'
+                }
+                Should -Invoke -CommandName Get-CimInstance -Exactly -Times 0 -Scope It
+            }
         }
 
-        It 'Should return $true when only PendingComputerRename check is specified' {
-            $mockCheckValue = InModuleScope -ScriptBlock {
-                [PendingRestartCheck]::PendingComputerRename
+        Context 'When the client and all registry indicators are absent' {
+            It 'Should return one Boolean false without querying the client' {
+                $mockResult = Test-PendingRestart -ErrorAction 'Stop'
+
+                Should -ActualValue $mockResult -BeOfType ([System.Boolean])
+                $mockResult | Should -BeFalse
+                Should -Invoke -CommandName Invoke-CimMethod -Exactly -Times 0 -Scope It
             }
 
-            Test-PendingRestart -Check $mockCheckValue | Should -BeTrue
+            It 'Should return false for the client check alone' {
+                Test-PendingRestart -Check ConfigurationManagerClient -ErrorAction 'Stop' | Should -BeFalse
+            }
         }
-    }
 
-    Context 'When PendingDomainJoin check returns pending restart' -Skip:($IsLinux -or $IsMacOS) {
-        BeforeAll {
-            Mock -CommandName Get-RegistryPropertyValue -MockWith {
-                # cSpell:ignore Netlogon
-                if ($Path -eq 'HKLM:\SYSTEM\CurrentControlSet\Services\Netlogon' -and $Name -eq 'JoinDomain')
-                {
-                    return @{
-                        JoinDomain = 1
+        Context 'When a named registry value cannot be read' {
+            BeforeAll {
+                Mock -CommandName Get-Item -MockWith {
+                    throw [System.UnauthorizedAccessException]::new('Access denied')
+                }
+            }
+
+            It 'Should report the failure for <_>' -ForEach @('PendingFileRename', 'PendingComputerRename', 'PendingDomainJoin') {
+                $mockCheck = $_
+                $null = { Test-PendingRestart -Check $mockCheck -ErrorAction 'Stop' } |
+                    Should -Throw -ExpectedMessage 'Access denied'
+            }
+        }
+
+        Context 'When file rename operations are pending' {
+            It 'Should detect the named value' {
+                $mockRegistry['HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager'] = @{
+                    PendingFileRenameOperations = @('file1', 'file2')
+                }
+
+                Test-PendingRestart -Check PendingFileRename -ErrorAction 'Stop' | Should -BeTrue
+                Test-PendingRestart -ErrorAction 'Stop' | Should -BeTrue
+            }
+        }
+
+        Context 'When the computer name changes' {
+            It 'Should compare the active and configured names' {
+                $mockRegistry['HKLM:\SYSTEM\CurrentControlSet\Control\ComputerName\ActiveComputerName'] = @{
+                    ComputerName = 'Computer1'
+                }
+                $mockRegistry['HKLM:\SYSTEM\CurrentControlSet\Control\ComputerName\ComputerName'] = @{
+                    ComputerName = 'Computer2'
+                }
+
+                Test-PendingRestart -Check PendingComputerRename -ErrorAction 'Stop' | Should -BeTrue
+                Test-PendingRestart -ErrorAction 'Stop' | Should -BeTrue
+            }
+        }
+
+        Context 'When the active and configured names match' {
+            It 'Should return false' {
+                $mockRegistry['HKLM:\SYSTEM\CurrentControlSet\Control\ComputerName\ActiveComputerName'] = @{
+                    ComputerName = 'Computer1'
+                }
+                $mockRegistry['HKLM:\SYSTEM\CurrentControlSet\Control\ComputerName\ComputerName'] = @{
+                    ComputerName = 'Computer1'
+                }
+
+                Test-PendingRestart -Check PendingComputerRename -ErrorAction 'Stop' | Should -BeFalse
+            }
+        }
+
+        Context 'When only the active computer name is present' {
+            It 'Should return false' {
+                $mockRegistry['HKLM:\SYSTEM\CurrentControlSet\Control\ComputerName\ActiveComputerName'] = @{
+                    ComputerName = 'Computer1'
+                }
+
+                Test-PendingRestart -Check PendingComputerRename -ErrorAction 'Stop' | Should -BeFalse
+            }
+        }
+
+        Context 'When a domain join is pending' {
+            It 'Should detect the JoinDomain value' {
+                $mockRegistry['HKLM:\SYSTEM\CurrentControlSet\Services\Netlogon'] = @{ JoinDomain = 1 }
+
+                Test-PendingRestart -Check PendingDomainJoin -ErrorAction 'Stop' | Should -BeTrue
+                Test-PendingRestart -ErrorAction 'Stop' | Should -BeTrue
+            }
+        }
+
+        Context 'When the service lookup fails' {
+            BeforeAll {
+                Mock -CommandName Get-CimInstance -MockWith {
+                    throw [System.UnauthorizedAccessException]::new('Service access denied')
+                }
+            }
+
+            It 'Should report the failure and skip the client query' {
+                $null = { Test-PendingRestart -Check ConfigurationManagerClient -ErrorAction 'Stop' } |
+                    Should -Throw -ExpectedMessage 'Service access denied'
+                Should -Invoke -CommandName Invoke-CimMethod -Exactly -Times 0 -Scope It
+            }
+        }
+
+        Context 'When the Configuration Manager client is installed' {
+            BeforeAll {
+                Mock -CommandName Get-CimInstance -ParameterFilter {
+                    $ClassName -eq 'Win32_Service' -and $Filter -eq "Name = 'CcmExec'"
+                } -MockWith {
+                    return [PSCustomObject] @{ Name = 'CcmExec' }
+                }
+
+                Mock -CommandName Invoke-CimMethod -ParameterFilter {
+                    $Namespace -eq 'root\ccm\ClientSDK' -and $ClassName -eq 'CCM_ClientUtilities' -and
+                        $MethodName -eq 'DetermineIfRebootPending'
+                } -MockWith {
+                    return $mockStatus
+                }
+            }
+
+            Context 'When the status query fails' {
+                BeforeAll {
+                    Mock -CommandName Invoke-CimMethod -ParameterFilter { $MethodName -eq 'DetermineIfRebootPending' } -MockWith {
+                        throw [System.UnauthorizedAccessException]::new('Client access denied')
                     }
                 }
 
-                return $null
-            }
-        }
-
-        It 'Should return $true' {
-            Test-PendingRestart | Should -BeTrue
-        }
-
-        It 'Should return $true when only PendingDomainJoin check is specified' {
-            $mockCheckValue = InModuleScope -ScriptBlock {
-                [PendingRestartCheck]::PendingDomainJoin
+                It 'Should report a client access failure' {
+                    $null = { Test-PendingRestart -Check ConfigurationManagerClient -ErrorAction 'Stop' } |
+                        Should -Throw -ExpectedMessage 'Client access denied'
+                }
             }
 
-            Test-PendingRestart -Check $mockCheckValue | Should -BeTrue
-        }
-    }
-
-    Context 'When ConfigurationManagerClient check returns pending restart' -Skip:($IsLinux -or $IsMacOS) {
-        BeforeAll {
-            Mock -CommandName Get-RegistryPropertyValue -MockWith {
-                if ($Path -eq 'HKLM:\SOFTWARE\Microsoft\SMS\Mobile Client\Reboot Management\RebootData')
-                {
-                    return @{
-                        RebootData = 1
-                    }
+            It 'Should return false if neither restart flag is set' {
+                $mockStatus = [PSCustomObject] @{
+                    ReturnValue         = 0
+                    RebootPending       = $false
+                    IsHardRebootPending = $false
                 }
 
-                return $null
-            }
-        }
-
-        It 'Should return $true' {
-            Test-PendingRestart | Should -BeTrue
-        }
-
-        It 'Should return $true when only ConfigurationManagerClient check is specified' {
-            $mockCheckValue = InModuleScope -ScriptBlock {
-                [PendingRestartCheck]::ConfigurationManagerClient
+                Test-PendingRestart -Check ConfigurationManagerClient -ErrorAction 'Stop' | Should -BeFalse
             }
 
-            Test-PendingRestart -Check $mockCheckValue | Should -BeTrue
-        }
-    }
-
-    Context 'When multiple checks are specified' -Skip:($IsLinux -or $IsMacOS) {
-        BeforeAll {
-            Mock -CommandName Get-RegistryPropertyValue -MockWith {
-                if ($Path -eq 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
-                {
-                    return @{
-                        RebootRequired = 1
-                    }
+            It 'Should detect <_> on its own, by default and with All' -ForEach @('RebootPending', 'IsHardRebootPending') {
+                $mockFlag = $_
+                $mockStatus = [PSCustomObject] @{
+                    ReturnValue         = 0
+                    RebootPending       = $mockFlag -eq 'RebootPending'
+                    IsHardRebootPending = $mockFlag -eq 'IsHardRebootPending'
                 }
 
-                return $null
-            }
-        }
-
-        It 'Should return $true when one of the checks returns true' {
-            $mockCheckValue = InModuleScope -ScriptBlock {
-                [PendingRestartCheck]::WindowsUpdate -bor [PendingRestartCheck]::ComponentBasedServicing
+                Test-PendingRestart -Check ConfigurationManagerClient -ErrorAction 'Stop' | Should -BeTrue
+                Test-PendingRestart -ErrorAction 'Stop' | Should -BeTrue
+                Test-PendingRestart -Check All -ErrorAction 'Stop' | Should -BeTrue
             }
 
-            Test-PendingRestart -Check $mockCheckValue | Should -BeTrue
+            It 'Should report a failed query even if a restart flag is set' {
+                $mockStatus = [PSCustomObject] @{
+                    ReturnValue         = 5
+                    RebootPending       = $true
+                    IsHardRebootPending = $false
+                }
+
+                $null = { Test-PendingRestart -Check ConfigurationManagerClient -ErrorAction 'Stop' } |
+                    Should -Throw -ErrorId 'TPR0002,Test-PendingRestart'
+            }
+
+            It 'Should report an incomplete status' {
+                $mockStatus = [PSCustomObject] @{ ReturnValue = 0 }
+
+                $null = { Test-PendingRestart -Check ConfigurationManagerClient -ErrorAction 'Stop' } |
+                    Should -Throw -ErrorId 'TPR0002,Test-PendingRestart'
+            }
         }
     }
 }
