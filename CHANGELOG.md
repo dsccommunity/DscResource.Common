@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed `Test-PendingRestart` to detect empty Windows Update and Component-Based
+  Servicing keys and read the _Configuration Manager_ client restart status.
+  Use **ErrorAction** `Stop` to catch failed checks
+  ([issue #192](https://github.com/dsccommunity/DscResource.Common/issues/192)).
+- Pinned _Pester_ to `5.9.2` for the _Pester_ 5 test suite.
+
 ## [0.24.6] - 2026-12-22
 
 ### Added

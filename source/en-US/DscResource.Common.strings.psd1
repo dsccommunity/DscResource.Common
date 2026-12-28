@@ -69,6 +69,7 @@ ConvertFrom-StringData @'
 
     ## Test-PendingRestart
     Test_PendingRestart_UnsupportedOs = Unsupported on non-Windows platforms. (DRC0055)
+    Test_PendingRestart_ClientQueryFailed = Configuration Manager did not return a valid restart status. DetermineIfRebootPending returned '{0}'. (TPR0002)
 
     ## Test-ModuleExist
     Test_ModuleExist_FilteringByPath = Filtering modules by path '{0}'. (DRC0056)
