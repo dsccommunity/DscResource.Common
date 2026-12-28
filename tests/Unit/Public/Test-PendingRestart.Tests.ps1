@@ -30,7 +30,7 @@ BeforeAll {
     Get-Module -Name $script:moduleName -All | Remove-Module -Force
 
     # Re-import the module using force to get any code changes between runs.
-    $script:mockModule = Import-Module -Name $script:moduleName -Force -PassThru -ErrorAction 'Stop'
+    Import-Module -Name $script:moduleName -Force -ErrorAction 'Stop'
 
     $PSDefaultParameterValues['Mock:ModuleName'] = $script:moduleName
     $PSDefaultParameterValues['Should:ModuleName'] = $script:moduleName
@@ -65,53 +65,8 @@ Describe 'Test-PendingRestart' {
         }
     }
 
-    Context 'When running on Windows' {
+    Context 'When running on Windows' -Skip:($IsLinux -or $IsMacOS) {
         BeforeAll {
-            if ($IsLinux -or $IsMacOS)
-            {
-                # Keep the platform flag and CIM stubs local to this test's module instance.
-                & $script:mockModule {
-                    New-Variable -Name IsWindows -Scope Script -Value $true -Force
-
-                    # Supply the Windows cmdlet signatures for Pester on other platforms.
-                    function script:Get-CimInstance
-                    {
-                        [CmdletBinding()]
-                        [OutputType([System.Object])]
-                        param
-                        (
-                            [Parameter()]
-                            [System.String]
-                            $ClassName,
-
-                            [Parameter()]
-                            [System.String]
-                            $Filter
-                        )
-                    }
-
-                    function script:Invoke-CimMethod
-                    {
-                        [CmdletBinding()]
-                        [OutputType([System.Object])]
-                        param
-                        (
-                            [Parameter()]
-                            [System.String]
-                            $Namespace,
-
-                            [Parameter()]
-                            [System.String]
-                            $ClassName,
-
-                            [Parameter()]
-                            [System.String]
-                            $MethodName
-                        )
-                    }
-                }
-            }
-
             Mock -CommandName Get-CimInstance
             Mock -CommandName Invoke-CimMethod
 
