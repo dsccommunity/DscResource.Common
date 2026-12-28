@@ -70,7 +70,7 @@ Describe 'Test-PendingRestart' {
     Context 'When running on Windows' {
         BeforeAll {
             # Shadow the platform flag only in the module under test.
-            & (Get-Module -Name $script:moduleName) {
+            InModuleScope -ScriptBlock {
                 if ($IsLinux -or $IsMacOS)
                 {
                     New-Variable -Name IsWindows -Scope Script -Value $true -Force
