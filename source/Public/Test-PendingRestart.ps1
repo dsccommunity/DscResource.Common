@@ -8,6 +8,7 @@
         the CcmExec service exists. Either restart flag indicates a pending restart.
 
         Use -ErrorAction Stop to distinguish a failed check from a negative result.
+        If you continue after an error, the result includes all successful checks.
 
     .PARAMETER Check
         Specifies which pending restart checks to perform. Multiple values can be
@@ -67,92 +68,137 @@ function Test-PendingRestart
         return $false
     }
 
-    $markerPaths = @{
+    $pendingRestart = $false
+    $markerPaths = [ordered] @{
         ComponentBasedServicing = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending'
         WindowsUpdate           = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired'
     }
 
-    $valueParameters = @{
-        AllowMissing = $true
-        ErrorAction  = 'Stop'
+    foreach ($marker in $markerPaths.GetEnumerator())
+    {
+        if (-not ($Check -band [PendingRestartCheck] $marker.Key))
+        {
+            continue
+        }
+
+        try
+        {
+            $registryKey = Get-Item -LiteralPath $marker.Value -ErrorAction 'Stop'
+            $registryKey.Dispose()
+        }
+        catch [System.Management.Automation.ItemNotFoundException]
+        {
+            # A missing marker means this check has no pending restart.
+            continue
+        }
+        catch
+        {
+            $PSCmdlet.WriteError($_)
+            continue
+        }
+
+        $pendingRestart = $true
     }
 
-    $markerPresent = $false
-    $pendingFileRename = $false
-    $pendingComputerRename = $false
-    $pendingDomainJoin = $false
+    $valueChecks = [ordered] @{
+        PendingFileRename = @{
+            Path = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager'
+            Name = 'PendingFileRenameOperations'
+        }
+        PendingDomainJoin = @{
+            Path = 'HKLM:\SYSTEM\CurrentControlSet\Services\Netlogon'
+            Name = 'JoinDomain'
+        }
+    }
+
+    foreach ($valueCheck in $valueChecks.GetEnumerator())
+    {
+        if (-not ($Check -band [PendingRestartCheck] $valueCheck.Key))
+        {
+            continue
+        }
+
+        $valueParameters = $valueCheck.Value
+
+        try
+        {
+            $value = Get-RegistryPropertyValue @valueParameters -AllowMissing -ErrorAction 'Stop'
+        }
+        catch
+        {
+            $PSCmdlet.WriteError($_)
+            continue
+        }
+
+        # AllowMissing preserves empty registry arrays. They contain no pending operation.
+        if ($null -ne $value -and @($value).Count -gt 0)
+        {
+            $pendingRestart = $true
+        }
+    }
+
+    if ($Check -band [PendingRestartCheck]::PendingComputerRename)
+    {
+        $computerNamePath = 'HKLM:\SYSTEM\CurrentControlSet\Control\ComputerName'
+        $nameParameters = @{
+            Name         = 'ComputerName'
+            AllowMissing = $true
+            ErrorAction  = 'Stop'
+        }
+
+        try
+        {
+            $activeName = Get-RegistryPropertyValue @nameParameters -Path "$computerNamePath\ActiveComputerName"
+            $pendingName = Get-RegistryPropertyValue @nameParameters -Path "$computerNamePath\ComputerName"
+        }
+        catch
+        {
+            $PSCmdlet.WriteError($_)
+            $pendingName = $null
+        }
+
+        if ($null -ne $pendingName -and $null -ne $activeName -and $activeName -ne $pendingName)
+        {
+            $pendingRestart = $true
+        }
+    }
+
+    if (-not ($Check -band [PendingRestartCheck]::ConfigurationManagerClient))
+    {
+        return $pendingRestart
+    }
+
+    # The optional client can be absent. An installed client must report its status.
+    try
+    {
+        $clientService = Get-CimInstance -ClassName 'Win32_Service' -Filter "Name = 'CcmExec'" -ErrorAction 'Stop'
+    }
+    catch
+    {
+        $PSCmdlet.WriteError($_)
+        return $pendingRestart
+    }
+
+    if (-not $clientService)
+    {
+        return $pendingRestart
+    }
+
+    $clientParameters = @{
+        Namespace   = 'root\ccm\ClientSDK'
+        ClassName   = 'CCM_ClientUtilities'
+        MethodName  = 'DetermineIfRebootPending'
+        ErrorAction = 'Stop'
+    }
 
     try
     {
-        foreach ($marker in $markerPaths.GetEnumerator())
-        {
-            if ($Check -band [PendingRestartCheck] $marker.Key)
-            {
-                try
-                {
-                    $registryKey = Get-Item -LiteralPath $marker.Value -ErrorAction 'Stop'
-                }
-                catch [System.Management.Automation.ItemNotFoundException]
-                {
-                    # A missing marker means this check has no pending restart.
-                    continue
-                }
-
-                $registryKey.Dispose()
-                $markerPresent = $true
-            }
-        }
-
-        if ($Check -band [PendingRestartCheck]::PendingFileRename)
-        {
-            $sessionManager = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager'
-            $operations = Get-RegistryPropertyValue @valueParameters -Path $sessionManager -Name 'PendingFileRenameOperations'
-            $pendingFileRename = $null -ne $operations
-        }
-
-        if ($Check -band [PendingRestartCheck]::PendingComputerRename)
-        {
-            $computerNamePath = 'HKLM:\SYSTEM\CurrentControlSet\Control\ComputerName'
-            $activeName = Get-RegistryPropertyValue @valueParameters -Path "$computerNamePath\ActiveComputerName" -Name 'ComputerName'
-            $pendingName = Get-RegistryPropertyValue @valueParameters -Path "$computerNamePath\ComputerName" -Name 'ComputerName'
-            $pendingComputerRename = $null -ne $activeName -and $null -ne $pendingName -and $activeName -ne $pendingName
-        }
-
-        if ($Check -band [PendingRestartCheck]::PendingDomainJoin)
-        {
-            $netlogon = 'HKLM:\SYSTEM\CurrentControlSet\Services\Netlogon'
-            $joinDomain = Get-RegistryPropertyValue @valueParameters -Path $netlogon -Name 'JoinDomain'
-            $pendingDomainJoin = $null -ne $joinDomain
-        }
-
-        $pendingRestart = $markerPresent -or $pendingFileRename -or $pendingComputerRename -or $pendingDomainJoin
-
-        if (-not ($Check -band [PendingRestartCheck]::ConfigurationManagerClient))
-        {
-            return $pendingRestart
-        }
-
-        # The optional client can be absent. An installed client must report its status.
-        $clientService = Get-CimInstance -ClassName 'Win32_Service' -Filter "Name = 'CcmExec'" -ErrorAction 'Stop'
-
-        if (-not $clientService)
-        {
-            return $pendingRestart
-        }
-
-        $clientParameters = @{
-            Namespace   = 'root\ccm\ClientSDK'
-            ClassName   = 'CCM_ClientUtilities'
-            MethodName  = 'DetermineIfRebootPending'
-            ErrorAction = 'Stop'
-        }
-
         $status = Invoke-CimMethod @clientParameters
     }
     catch
     {
         $PSCmdlet.WriteError($_)
-        return $false
+        return $pendingRestart
     }
 
     if ($status.ReturnValue -ne 0 -or $status.RebootPending -isnot [System.Boolean] -or
@@ -163,12 +209,12 @@ function Test-PendingRestart
             Exception     = New-Exception -Message $message
             ErrorCategory = 'InvalidResult'
             ErrorId       = 'TPR0002'
-            TargetObject  = $clientService
+            TargetObject  = $status
         }
 
         $errorRecord = New-ErrorRecord @errorParameters
         $PSCmdlet.WriteError($errorRecord)
-        return $false
+        return $pendingRestart
     }
 
     return $pendingRestart -or $status.RebootPending -or $status.IsHardRebootPending

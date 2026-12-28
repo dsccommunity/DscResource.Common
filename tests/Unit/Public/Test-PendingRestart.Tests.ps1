@@ -79,11 +79,14 @@ Describe 'Test-PendingRestart' {
                     function script:Get-CimInstance
                     {
                         [CmdletBinding()]
+                        [OutputType([System.Object])]
                         param
                         (
+                            [Parameter()]
                             [System.String]
                             $ClassName,
 
+                            [Parameter()]
                             [System.String]
                             $Filter
                         )
@@ -92,14 +95,18 @@ Describe 'Test-PendingRestart' {
                     function script:Invoke-CimMethod
                     {
                         [CmdletBinding()]
+                        [OutputType([System.Object])]
                         param
                         (
+                            [Parameter()]
                             [System.String]
                             $Namespace,
 
+                            [Parameter()]
                             [System.String]
                             $ClassName,
 
+                            [Parameter()]
                             [System.String]
                             $MethodName
                         )
@@ -123,7 +130,17 @@ Describe 'Test-PendingRestart' {
                 }
 
                 $mockKey | Add-Member -MemberType ScriptMethod -Name GetValue -Value {
-                    return $this.Values[$args[0]]
+                    # Keep registry arrays intact, including an empty multi-string.
+                    $mockValue = $this.Values[$args[0]]
+
+                    if ($mockValue -is [System.Array])
+                    {
+                        Write-Output -NoEnumerate -InputObject $mockValue
+                    }
+                    else
+                    {
+                        return $mockValue
+                    }
                 }
 
                 $mockKey | Add-Member -MemberType ScriptMethod -Name Dispose -Value {}
@@ -177,7 +194,10 @@ Describe 'Test-PendingRestart' {
             }
 
             It 'Should return false for a missing key' {
-                Test-PendingRestart -Check $mockCheck -ErrorAction 'Stop' | Should -BeFalse
+                $mockResult = Test-PendingRestart -Check $mockCheck -ErrorAction 'Stop'
+
+                Should -ActualValue $mockResult -BeOfType ([System.Boolean])
+                $mockResult | Should -BeFalse
             }
 
             Context 'When access to the marker fails' {
@@ -220,7 +240,10 @@ Describe 'Test-PendingRestart' {
             }
 
             It 'Should return false for the client check alone' {
-                Test-PendingRestart -Check ConfigurationManagerClient -ErrorAction 'Stop' | Should -BeFalse
+                $mockResult = Test-PendingRestart -Check ConfigurationManagerClient -ErrorAction 'Stop'
+
+                Should -ActualValue $mockResult -BeOfType ([System.Boolean])
+                $mockResult | Should -BeFalse
             }
         }
 
@@ -231,10 +254,27 @@ Describe 'Test-PendingRestart' {
                 }
             }
 
-            It 'Should report the failure for <_>' -ForEach @('PendingFileRename', 'PendingComputerRename', 'PendingDomainJoin') {
+            BeforeDiscovery {
+                $mockNamedChecks = @('PendingFileRename', 'PendingComputerRename', 'PendingDomainJoin')
+            }
+
+            It 'Should report the failure for <_>' -ForEach $mockNamedChecks {
                 $mockCheck = $_
                 $null = { Test-PendingRestart -Check $mockCheck -ErrorAction 'Stop' } |
                     Should -Throw -ExpectedMessage 'Access denied'
+            }
+        }
+
+        Context 'When the file rename list is empty' {
+            It 'Should return false' {
+                $mockRegistry['HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager'] = @{
+                    PendingFileRenameOperations = [System.String[]] @()
+                }
+
+                $mockResult = Test-PendingRestart -Check PendingFileRename -ErrorAction 'Stop'
+
+                Should -ActualValue $mockResult -BeOfType ([System.Boolean])
+                $mockResult | Should -BeFalse
             }
         }
 
@@ -272,7 +312,10 @@ Describe 'Test-PendingRestart' {
                     ComputerName = 'Computer1'
                 }
 
-                Test-PendingRestart -Check PendingComputerRename -ErrorAction 'Stop' | Should -BeFalse
+                $mockResult = Test-PendingRestart -Check PendingComputerRename -ErrorAction 'Stop'
+
+                Should -ActualValue $mockResult -BeOfType ([System.Boolean])
+                $mockResult | Should -BeFalse
             }
         }
 
@@ -282,7 +325,21 @@ Describe 'Test-PendingRestart' {
                     ComputerName = 'Computer1'
                 }
 
-                Test-PendingRestart -Check PendingComputerRename -ErrorAction 'Stop' | Should -BeFalse
+                $mockResult = Test-PendingRestart -Check PendingComputerRename -ErrorAction 'Stop'
+
+                Should -ActualValue $mockResult -BeOfType ([System.Boolean])
+                $mockResult | Should -BeFalse
+            }
+        }
+
+        Context 'When the domain join value is an empty array' {
+            It 'Should return false' {
+                $mockRegistry['HKLM:\SYSTEM\CurrentControlSet\Services\Netlogon'] = @{ JoinDomain = [System.Byte[]] @() }
+
+                $mockResult = Test-PendingRestart -Check PendingDomainJoin -ErrorAction 'Stop'
+
+                Should -ActualValue $mockResult -BeOfType ([System.Boolean])
+                $mockResult | Should -BeFalse
             }
         }
 
@@ -300,6 +357,26 @@ Describe 'Test-PendingRestart' {
                 Mock -CommandName Get-CimInstance -MockWith {
                     throw [System.UnauthorizedAccessException]::new('Service access denied')
                 }
+            }
+
+            It 'Should report an error and return one Boolean false with Continue' {
+                $mockResult = @(Test-PendingRestart -Check ConfigurationManagerClient -ErrorAction 'Continue' 2>&1)
+
+                $mockResult.Count | Should -Be 2
+                $mockResult[0] | Should -BeOfType ([System.Management.Automation.ErrorRecord])
+                $mockResult[0].Exception.Message | Should -Be 'Service access denied'
+                $mockResult[1] | Should -BeOfType ([System.Boolean])
+                $mockResult[1] | Should -BeFalse
+            }
+
+            It 'Should keep a confirmed restart if the caller continues after the error' {
+                $mockRegistry['HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired'] = @{}
+
+                $mockResult = @(Test-PendingRestart -ErrorAction 'Continue' 2>&1)
+
+                $mockResult.Count | Should -Be 2
+                $mockResult[0].Exception.Message | Should -Be 'Service access denied'
+                $mockResult[1] | Should -BeTrue
             }
 
             It 'Should report the failure and skip the client query' {
@@ -345,10 +422,17 @@ Describe 'Test-PendingRestart' {
                     IsHardRebootPending = $false
                 }
 
-                Test-PendingRestart -Check ConfigurationManagerClient -ErrorAction 'Stop' | Should -BeFalse
+                $mockResult = Test-PendingRestart -Check ConfigurationManagerClient -ErrorAction 'Stop'
+
+                Should -ActualValue $mockResult -BeOfType ([System.Boolean])
+                $mockResult | Should -BeFalse
             }
 
-            It 'Should detect <_> on its own, by default and with All' -ForEach @('RebootPending', 'IsHardRebootPending') {
+            BeforeDiscovery {
+                $mockFlags = @('RebootPending', 'IsHardRebootPending')
+            }
+
+            It 'Should detect <_> on its own, by default and with All' -ForEach $mockFlags {
                 $mockFlag = $_
                 $mockStatus = [PSCustomObject] @{
                     ReturnValue         = 0
@@ -361,6 +445,17 @@ Describe 'Test-PendingRestart' {
                 Test-PendingRestart -Check All -ErrorAction 'Stop' | Should -BeTrue
             }
 
+            It 'Should keep a confirmed restart if the client returns an invalid status' {
+                $mockRegistry['HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending'] = @{}
+                $mockStatus = [PSCustomObject] @{ ReturnValue = 5 }
+
+                $mockResult = @(Test-PendingRestart -Check All -ErrorAction 'Continue' 2>&1)
+
+                $mockResult.Count | Should -Be 2
+                $mockResult[0].FullyQualifiedErrorId | Should -Be 'TPR0002,Test-PendingRestart'
+                $mockResult[1] | Should -BeTrue
+            }
+
             It 'Should report a failed query even if a restart flag is set' {
                 $mockStatus = [PSCustomObject] @{
                     ReturnValue         = 5
@@ -370,6 +465,18 @@ Describe 'Test-PendingRestart' {
 
                 $null = { Test-PendingRestart -Check ConfigurationManagerClient -ErrorAction 'Stop' } |
                     Should -Throw -ErrorId 'TPR0002,Test-PendingRestart'
+            }
+
+            It 'Should report a missing response and return one Boolean false with Continue' {
+                $mockStatus = $null
+
+                $mockResult = @(Test-PendingRestart -Check ConfigurationManagerClient -ErrorAction 'Continue' 2>&1)
+
+                $mockResult.Count | Should -Be 2
+                $mockResult[0] | Should -BeOfType ([System.Management.Automation.ErrorRecord])
+                $mockResult[0].FullyQualifiedErrorId | Should -Be 'TPR0002,Test-PendingRestart'
+                $mockResult[1] | Should -BeOfType ([System.Boolean])
+                $mockResult[1] | Should -BeFalse
             }
 
             It 'Should report an incomplete status' {
